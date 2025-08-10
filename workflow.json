@@ -1,0 +1,671 @@
+{
+  "name": "WhatsApp-Driven Google Drive Assistant",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "message",
+        "from": "=whatsapp:+{{$node[\"Webhook\"].json[\"From\"].substring(9)}}",
+        "to": "={{$node[\"Webhook\"].json[\"To\"].substring(9)}}",
+        "body": "={{$node[\"Process Command\"].json[\"response\"]}}"
+      },
+      "name": "Twilio",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [1100, 300],
+      "credentials": {
+        "twilioOAuth2Api": {
+          "id": "1",
+          "name": "Twilio OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-webhook",
+        "options": {}
+      },
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [300, 300],
+      "webhookId": "whatsapp-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract the command from the incoming WhatsApp message\nconst message = $input.item.json.Body.trim();\nconst from = $input.item.json.From;\nconst to = $input.item.json.To;\n\n// Initialize response object\nlet responseObj = {\n  command: '',\n  path: '',\n  targetPath: '',\n  response: '',\n  from: from,\n  to: to,\n  originalMessage: message,\n  success: false,\n  requiresConfirmation: false\n};\n\n// Parse the command\nconst parts = message.split(' ');\nconst command = parts[0].toUpperCase();\nresponseObj.command = command;\n\n// Process different commands\nswitch(command) {\n  case 'LIST':\n    if (parts.length < 2) {\n      responseObj.response = '⚠️ Error: Please specify a folder path. Example: LIST /ProjectX';\n    } else {\n      responseObj.path = parts[1];\n      responseObj.success = true;\n    }\n    break;\n    \n  case 'DELETE':\n    if (parts.length < 2) {\n      responseObj.response = '⚠️ Error: Please specify a file path. Example: DELETE /ProjectX/report.pdf';\n    } else {\n      responseObj.path = parts[1];\n      responseObj.success = true;\n      responseObj.requiresConfirmation = true;\n    }\n    break;\n    \n  case 'MOVE':\n    if (parts.length < 3) {\n      responseObj.response = '⚠️ Error: Please specify source and target paths. Example: MOVE /ProjectX/report.pdf /Archive';\n    } else {\n      responseObj.path = parts[1];\n      responseObj.targetPath = parts[2];\n      responseObj.success = true;\n    }\n    break;\n    \n  case 'SUMMARY':\n    if (parts.length < 2) {\n      responseObj.response = '⚠️ Error: Please specify a folder path. Example: SUMMARY /ProjectX';\n    } else {\n      responseObj.path = parts[1];\n      responseObj.success = true;\n    }\n    break;\n    \n  case 'CONFIRM':\n    if (parts.length < 2) {\n      responseObj.response = '⚠️ Error: Please specify the operation to confirm.';\n    } else {\n      responseObj.path = parts.slice(1).join(' ');\n      responseObj.success = true;\n    }\n    break;\n    \n  case 'HELP':\n    responseObj.response = `📚 *WhatsApp Drive Assistant Commands*\n\n• LIST /folder - List files in a folder\n• DELETE /path/file.ext - Delete a file (requires confirmation)\n• MOVE /source/file.ext /target - Move a file to another location\n• SUMMARY /folder - Get AI summaries of documents in a folder\n• CONFIRM DELETE /path/file.ext - Confirm deletion\n• HELP - Show this help message`;\n    responseObj.success = true;\n    break;\n    \n  default:\n    responseObj.response = `⚠️ Unknown command: ${command}\nType HELP for available commands.`;\n}\n\nreturn responseObj;"
+      },
+      "name": "Process Command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {},
+      "name": "Command Router",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [700, 300],
+      "alwaysOutputData": true,
+      "options": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json[\"command\"]}}",
+              "operation": "equal",
+              "value2": "LIST"
+            },
+            {
+              "value1": "={{$json[\"command\"]}}",
+              "operation": "equal",
+              "value2": "DELETE"
+            },
+            {
+              "value1": "={{$json[\"command\"]}}",
+              "operation": "equal",
+              "value2": "MOVE"
+            },
+            {
+              "value1": "={{$json[\"command\"]}}",
+              "operation": "equal",
+              "value2": "SUMMARY"
+            },
+            {
+              "value1": "={{$json[\"command\"]}}",
+              "operation": "equal",
+              "value2": "CONFIRM"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "list",
+        "folderId": "={{$node[\"Get Folder ID\"].json[\"id\"]}}",
+        "options": {}
+      },
+      "name": "Google Drive List",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 2,
+      "position": [1100, 100],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "2",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Convert Google Drive path to folder ID\nconst path = $input.item.json.path;\n\n// Remove leading slash if present\nconst cleanPath = path.startsWith('/') ? path.substring(1) : path;\n\n// Split path into components\nconst pathComponents = cleanPath.split('/');\n\n// Initialize with root folder ID\nlet currentFolderId = 'root';\n\n// If path is empty or just '/', return root folder\nif (pathComponents.length === 0 || (pathComponents.length === 1 && pathComponents[0] === '')) {\n  return {\n    path: cleanPath,\n    components: pathComponents,\n    id: currentFolderId\n  };\n}\n\n// In a real implementation, this would be a recursive function that queries\n// the Google Drive API to navigate through the folder structure.\n// For each component in the path, it would:\n// 1. Query for files with the name matching the component\n// 2. Filter for folders only\n// 3. Use the ID of the matching folder for the next query\n\n// This is a simplified implementation that assumes the path exists\n// In production, you would need to handle errors and edge cases\n\n// Note: In n8n, you would typically use the built-in Google Drive nodes\n// to perform these operations rather than implementing them in code\n\n// For now, we'll return a special value that indicates this needs to be\n// resolved at runtime by the Google Drive API\nreturn {\n  path: cleanPath,\n  components: pathComponents,\n  id: pathComponents.length > 0 ? 'path:' + cleanPath : 'root'\n};"
+      },
+      "name": "Get Folder ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [900, 100]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format the list of files into a readable message\nconst files = $input.item.json.files || [];\nconst path = $input.item.json.path;\n\nlet response = '';\n\nif (files.length === 0) {\n  response = `📂 *${path}*\n\nNo files found in this folder.`;\n} else {\n  response = `📂 *${path}*\n\n`;\n  \n  // Group items by type (folder vs file)\n  const folders = [];\n  const documents = [];\n  \n  files.forEach(file => {\n    if (file.mimeType === 'application/vnd.google-apps.folder') {\n      folders.push(`📁 ${file.name}`);\n    } else {\n      // Format size nicely\n      let size = '';\n      if (file.size) {\n        const sizeInKB = Math.round(parseInt(file.size) / 1024);\n        if (sizeInKB < 1024) {\n          size = `${sizeInKB} KB`;\n        } else {\n          const sizeInMB = (sizeInKB / 1024).toFixed(1);\n          size = `${sizeInMB} MB`;\n        }\n        size = ` (${size})`;\n      }\n      \n      // Get file extension or type\n      let type = '';\n      if (file.fileExtension) {\n        type = file.fileExtension.toUpperCase();\n      } else if (file.mimeType) {\n        // Extract type from mime type\n        const mimeTypeParts = file.mimeType.split('/');\n        if (mimeTypeParts.length > 1) {\n          type = mimeTypeParts[1].toUpperCase();\n        }\n      }\n      \n      documents.push(`📄 ${file.name}${size} - ${type}`);\n    }\n  });\n  \n  // Add folders first, then files\n  if (folders.length > 0) {\n    response += \"*Folders:*\\n\" + folders.join('\\n') + '\\n\\n';\n  }\n  \n  if (documents.length > 0) {\n    response += \"*Files:*\\n\" + documents.join('\\n');\n  }\n}\n\nreturn { response };"
+      },
+      "name": "Format List Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1300, 100]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "delete",
+        "fileId": "={{$node[\"Get File ID\"].json[\"id\"]}}"
+      },
+      "name": "Google Drive Delete",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 2,
+      "position": [1100, 500],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "2",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Convert Google Drive path to file ID\nconst path = $input.item.json.path;\n\n// Remove leading slash if present\nconst cleanPath = path.startsWith('/') ? path.substring(1) : path;\n\n// Split path into components\nconst pathComponents = cleanPath.split('/');\nconst fileName = pathComponents.pop(); // Last component is the file name\nconst folderPath = pathComponents.join('/');\n\n// In a real implementation, this would:\n// 1. First resolve the folder path to a folder ID (similar to Get Folder ID node)\n// 2. Then query for files with the given name within that folder\n// 3. Return the ID of the matching file\n\n// This is a simplified implementation that assumes the file exists\n// In production, you would need to handle errors and edge cases\n\n// For now, we'll return a special value that indicates this needs to be\n// resolved at runtime by the Google Drive API\nreturn {\n  path: cleanPath,\n  fileName: fileName,\n  folderPath: folderPath,\n  id: 'path:' + cleanPath // This format indicates we need to resolve the path at runtime\n};"
+      },
+      "name": "Get File ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [900, 500]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json[\"requiresConfirmation\"]}}",
+              "value2": "true"
+            }
+          ]
+        }
+      },
+      "name": "Needs Confirmation?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate confirmation message for operations that need it\nconst command = $input.item.json.command;\nconst path = $input.item.json.path;\n\nlet response = '';\n\nswitch(command) {\n  case 'DELETE':\n    response = `⚠️ *Confirmation Required*\n\nYou are about to delete:\n${path}\n\nTo confirm, reply with:\nCONFIRM DELETE ${path}`;\n    break;\n    \n  default:\n    response = `⚠️ Confirmation required for ${command} operation.\nPlease reply with CONFIRM followed by your command.`;\n}\n\nreturn { response };"
+      },
+      "name": "Create Confirmation Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1100, 200]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "copy",
+        "fileId": "={{$node[\"Get Source File ID\"].json[\"id\"]}}",
+        "options": {
+          "parents": [
+            "={{$node[\"Get Target Folder ID\"].json[\"id\"]}}"
+          ]
+        }
+      },
+      "name": "Google Drive Copy",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 2,
+      "position": [1100, 700],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "2",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Convert source path to file ID\nconst path = $input.item.json.path;\n\n// Remove leading slash if present\nconst cleanPath = path.startsWith('/') ? path.substring(1) : path;\n\n// Split path into components\nconst pathComponents = cleanPath.split('/');\nconst fileName = pathComponents.pop(); // Last component is the file name\nconst folderPath = pathComponents.join('/');\n\n// In a real implementation, this would:\n// 1. First resolve the folder path to a folder ID (similar to Get Folder ID node)\n// 2. Then query for files with the given name within that folder\n// 3. Return the ID of the matching file\n\n// This is a simplified implementation that assumes the file exists\n// In production, you would need to handle errors and edge cases\n\n// For now, we'll return a special value that indicates this needs to be\n// resolved at runtime by the Google Drive API\nreturn {\n  path: cleanPath,\n  fileName: fileName,\n  folderPath: folderPath,\n  id: 'path:' + cleanPath // This format indicates we need to resolve the path at runtime\n};"
+      },
+      "name": "Get Source File ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [900, 700]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Convert target path to folder ID\nconst path = $input.item.json.targetPath;\n\n// Remove leading slash if present\nconst cleanPath = path.startsWith('/') ? path.substring(1) : path;\n\n// Split path into components\nconst pathComponents = cleanPath.split('/');\n\n// Initialize with root folder ID\nlet currentFolderId = 'root';\n\n// If path is empty or just '/', return root folder\nif (pathComponents.length === 0 || (pathComponents.length === 1 && pathComponents[0] === '')) {\n  return {\n    path: cleanPath,\n    components: pathComponents,\n    id: currentFolderId\n  };\n}\n\n// In a real implementation, this would be a recursive function that queries\n// the Google Drive API to navigate through the folder structure.\n// For each component in the path, it would:\n// 1. Query for files with the name matching the component\n// 2. Filter for folders only\n// 3. Use the ID of the matching folder for the next query\n\n// This is a simplified implementation that assumes the path exists\n// In production, you would need to handle errors and edge cases\n\n// For now, we'll return a special value that indicates this needs to be\n// resolved at runtime by the Google Drive API\nreturn {\n  path: cleanPath,\n  components: pathComponents,\n  id: pathComponents.length > 0 ? 'path:' + cleanPath : 'root'\n};"
+      },
+      "name": "Get Target Folder ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [900, 800]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "delete",
+        "fileId": "={{$node[\"Get Source File ID\"].json[\"id\"]}}"
+      },
+      "name": "Delete Original",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 2,
+      "position": [1300, 700],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "2",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format the move operation response\nconst sourcePath = $input.item.json.path;\nconst targetPath = $input.item.json.targetPath;\nconst fileName = $input.item.json.fileName;\n\nconst response = `✅ *File Moved Successfully*\n\nMoved: ${sourcePath}\nTo: ${targetPath}/${fileName}`;\n\nreturn { response };"
+      },
+      "name": "Format Move Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1500, 700]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format the delete operation response\nconst path = $input.item.json.path;\n\nconst response = `✅ *File Deleted Successfully*\n\nDeleted: ${path}`;\n\nreturn { response };"
+      },
+      "name": "Format Delete Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1300, 500]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "list",
+        "folderId": "={{$node[\"Get Folder ID for Summary\"].json[\"id\"]}}",
+        "options": {}
+      },
+      "name": "List Files for Summary",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 2,
+      "position": [1100, 900],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "2",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Convert Google Drive path to folder ID for summary\nconst path = $input.item.json.path;\n\n// Remove leading slash if present\nconst cleanPath = path.startsWith('/') ? path.substring(1) : path;\n\n// Split path into components\nconst pathComponents = cleanPath.split('/');\n\n// Initialize with root folder ID\nlet currentFolderId = 'root';\n\n// If path is empty or just '/', return root folder\nif (pathComponents.length === 0 || (pathComponents.length === 1 && pathComponents[0] === '')) {\n  return {\n    path: cleanPath,\n    components: pathComponents,\n    id: currentFolderId\n  };\n}\n\n// In a real implementation, this would be a recursive function that queries\n// the Google Drive API to navigate through the folder structure.\n// For each component in the path, it would:\n// 1. Query for files with the name matching the component\n// 2. Filter for folders only\n// 3. Use the ID of the matching folder for the next query\n\n// This is a simplified implementation that assumes the path exists\n// In production, you would need to handle errors and edge cases\n\n// For now, we'll return a special value that indicates this needs to be\n// resolved at runtime by the Google Drive API\nreturn {\n  path: cleanPath,\n  components: pathComponents,\n  id: pathComponents.length > 0 ? 'path:' + cleanPath : 'root'\n};"
+      },
+      "name": "Get Folder ID for Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [900, 900]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Process files for summarization\nconst files = $input.item.json.files || [];\nconst path = $input.item.json.path;\n\n// Filter for document types we can summarize\nconst summarizableTypes = [\n  'application/pdf',\n  'application/vnd.google-apps.document',\n  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',\n  'text/plain'\n];\n\nconst documentsToSummarize = files.filter(file => {\n  return summarizableTypes.includes(file.mimeType);\n});\n\n// Return the list of files to summarize\nreturn {\n  path,\n  documentsToSummarize,\n  totalDocuments: documentsToSummarize.length\n};"
+      },
+      "name": "Filter Summarizable Files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1300, 900]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "download",
+        "fileId": "={{$json[\"id\"]}}"
+      },
+      "name": "Download Files",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 2,
+      "position": [1500, 900],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "2",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "apiKey",
+        "operation": "completion",
+        "model": "gpt-4o",
+        "prompt": "=You are a document summarization assistant. Please provide a concise summary (3-5 bullet points) of the following document:\n\nDocument Name: {{$json[\"name\"]}}\n\nContent:\n{{$json[\"data\"]}}\n\nProvide only the bullet point summary without any introduction or conclusion.",
+        "options": {}
+      },
+      "name": "OpenAI",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [1700, 900],
+      "credentials": {
+        "openAiApi": {
+          "id": "3",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Combine all summaries into a single response\nconst items = $input.all();\nconst path = items[0].json.path;\n\nlet response = `📑 *Document Summaries for ${path}*\n\n`;\n\nif (items.length === 0) {\n  response += 'No documents found that can be summarized.';\n} else {\n  items.forEach(item => {\n    response += `*${item.json.name}*\n${item.json.summary}\n\n`;\n  });\n}\n\nreturn { response };"
+      },
+      "name": "Format Summaries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1900, 900]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Process the confirmation command\nconst confirmationText = $input.item.json.path;\nconst parts = confirmationText.split(' ');\n\nif (parts.length < 2) {\n  return {\n    response: '⚠️ Invalid confirmation format. Please use: CONFIRM [COMMAND] [PATH]'\n  };\n}\n\nconst confirmedCommand = parts[0].toUpperCase();\nconst confirmedPath = parts.slice(1).join(' ');\n\nreturn {\n  command: confirmedCommand,\n  path: confirmedPath,\n  response: `Processing confirmed ${confirmedCommand} operation for: ${confirmedPath}`\n};"
+      },
+      "name": "Process Confirmation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "sheetId": "={{$env.GOOGLE_SHEET_ID}}",
+        "range": "A:E",
+        "options": {}
+      },
+      "name": "Log to Spreadsheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 3,
+      "position": [1300, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "4",
+          "name": "Google Sheets OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare log entry\nconst timestamp = new Date().toISOString();\nconst user = $input.item.json.from;\nconst command = $input.item.json.command;\nconst path = $input.item.json.path;\nconst status = $input.item.json.success ? 'Success' : 'Failed';\n\n// Create row for Google Sheets\nreturn [\n  [timestamp, user, command, path, status]\n];"
+      },
+      "name": "Prepare Log Entry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1100, 400]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Process Command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Command": {
+      "main": [
+        [
+          {
+            "node": "Needs Confirmation?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Command Router": {
+      "main": [
+        [
+          {
+            "node": "Get Folder ID",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get File ID",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Source File ID",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Folder ID for Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Process Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Drive List": {
+      "main": [
+        [
+          {
+            "node": "Format List Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Folder ID": {
+      "main": [
+        [
+          {
+            "node": "Google Drive List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format List Response": {
+      "main": [
+        [
+          {
+            "node": "Twilio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Drive Delete": {
+      "main": [
+        [
+          {
+            "node": "Format Delete Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get File ID": {
+      "main": [
+        [
+          {
+            "node": "Google Drive Delete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Confirmation?": {
+      "main": [
+        [
+          {
+            "node": "Create Confirmation Message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Command Router",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Confirmation Message": {
+      "main": [
+        [
+          {
+            "node": "Twilio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Drive Copy": {
+      "main": [
+        [
+          {
+            "node": "Delete Original",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Source File ID": {
+      "main": [
+        [
+          {
+            "node": "Get Target Folder ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Target Folder ID": {
+      "main": [
+        [
+          {
+            "node": "Google Drive Copy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete Original": {
+      "main": [
+        [
+          {
+            "node": "Format Move Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Move Response": {
+      "main": [
+        [
+          {
+            "node": "Twilio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Delete Response": {
+      "main": [
+        [
+          {
+            "node": "Twilio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Files for Summary": {
+      "main": [
+        [
+          {
+            "node": "Filter Summarizable Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Folder ID for Summary": {
+      "main": [
+        [
+          {
+            "node": "List Files for Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Summarizable Files": {
+      "main": [
+        [
+          {
+            "node": "Download Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Files": {
+      "main": [
+        [
+          {
+            "node": "OpenAI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI": {
+      "main": [
+        [
+          {
+            "node": "Format Summaries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Summaries": {
+      "main": [
+        [
+          {
+            "node": "Twilio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Confirmation": {
+      "main": [
+        [
+          {
+            "node": "Prepare Log Entry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Log Entry": {
+      "main": [
+        [
+          {
+            "node": "Log to Spreadsheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
